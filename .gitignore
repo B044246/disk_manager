@@ -1,0 +1,17 @@
+# Python byte code
+__pycache__/
+*.py[cod]
+
+# Virtual Environment
+.venv/
+env/
+venv/
+
+# Testing & Cache
+.pytest_cache/
+.coverage
+
+# IDE
+.vscode/
+.idea/
+*.swp
