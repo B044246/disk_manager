@@ -55,7 +55,87 @@ class DiskManagerApp:
         self.checked_iids: set[str] = set()
         self.sort_reverse: Dict[str, bool] = {}
 
+        self._configure_styles()
         self._build_ui()
+
+    def _configure_styles(self) -> None:
+        bg_main = "#F5F7FA"
+        text_primary = "#1E293B"
+        accent_blue = "#1976D2"
+        danger_red = "#D32F2F"
+        border_color = "#CBD5E1"
+
+        self.root.configure(bg=bg_main)
+        style = ttk.Style(self.root)
+        if "clam" in style.theme_names():
+            style.theme_use("clam")
+
+        style.configure("TFrame", background=bg_main)
+        style.configure("TLabelframe", background=bg_main, bordercolor=border_color)
+        style.configure(
+            "TLabelframe.Label",
+            background=bg_main,
+            foreground="#0F172A",
+            font=("Microsoft JhengHei UI", 10, "bold"),
+        )
+        style.configure("TLabel", background=bg_main, foreground=text_primary, font=("Microsoft JhengHei UI", 9))
+        style.configure("Status.TLabel", background=bg_main, foreground="#0F172A", font=("Microsoft JhengHei UI", 10, "bold"))
+        style.configure("Scanning.TLabel", background=bg_main, foreground=accent_blue, font=("Microsoft JhengHei UI", 10, "bold"))
+        style.configure("Selected.TLabel", background=bg_main, foreground=accent_blue, font=("Microsoft JhengHei UI", 9, "bold"))
+        style.configure("TCheckbutton", background=bg_main, foreground=text_primary, font=("Microsoft JhengHei UI", 9))
+        style.configure("TEntry", padding=4)
+        style.configure("TSpinbox", padding=3)
+
+        style.configure("TButton", font=("Microsoft JhengHei UI", 9), padding=(10, 5))
+        style.configure(
+            "Primary.TButton",
+            background=accent_blue,
+            foreground="#FFFFFF",
+            font=("Microsoft JhengHei UI", 9, "bold"),
+            padding=(12, 5),
+        )
+        style.map(
+            "Primary.TButton",
+            background=[("active", "#1565C0"), ("disabled", "#94A3B8")],
+            foreground=[("disabled", "#F8FAFC")],
+        )
+
+        style.configure(
+            "Danger.TButton",
+            background=danger_red,
+            foreground="#FFFFFF",
+            font=("Microsoft JhengHei UI", 9, "bold"),
+            padding=(12, 5),
+        )
+        style.map(
+            "Danger.TButton",
+            background=[("active", "#B71C1C"), ("disabled", "#94A3B8")],
+            foreground=[("disabled", "#F8FAFC")],
+        )
+
+        style.configure(
+            "Treeview",
+            font=("Microsoft JhengHei UI", 9),
+            rowheight=26,
+            background="#FFFFFF",
+            fieldbackground="#FFFFFF",
+            foreground=text_primary,
+        )
+        style.configure(
+            "Treeview.Heading",
+            font=("Microsoft JhengHei UI", 9, "bold"),
+            background="#E2E8F0",
+            foreground="#0F172A",
+            padding=(6, 5),
+        )
+        style.map("Treeview.Heading", background=[("active", "#CBD5E1")])
+
+        style.configure(
+            "Scan.Horizontal.TProgressbar",
+            troughcolor="#E2E8F0",
+            background=accent_blue,
+            thickness=8,
+        )
 
     def _build_ui(self) -> None:
         main_frame = ttk.Frame(self.root, padding=12)
@@ -79,7 +159,9 @@ class DiskManagerApp:
         path_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(4, 6))
 
         ttk.Button(path_row, text="瀏覽...", command=self._browse_folder).pack(side=tk.LEFT, padx=(0, 6))
-        self.scan_btn = ttk.Button(path_row, text="開始掃描指定路徑", command=self._start_scan_custom)
+        self.scan_btn = ttk.Button(
+            path_row, text="開始掃描指定路徑", command=self._start_scan_custom, style="Primary.TButton"
+        )
         self.scan_btn.pack(side=tk.LEFT)
 
         # 常見位置 + 天數門檻
@@ -93,7 +175,7 @@ class DiskManagerApp:
             ttk.Checkbutton(common_row, text=label, variable=var).pack(side=tk.LEFT, padx=(4, 8))
 
         self.scan_common_btn = ttk.Button(
-            common_row, text="掃描勾選的常見位置", command=self._start_scan_common
+            common_row, text="掃描勾選的常見位置", command=self._start_scan_common, style="Primary.TButton"
         )
         self.scan_common_btn.pack(side=tk.LEFT, padx=(6, 14))
 
@@ -114,8 +196,12 @@ class DiskManagerApp:
         stats_frame = ttk.LabelFrame(mid_frame, text="2. 掃描統計摘要", padding=10)
         stats_frame.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(0, 8))
 
-        self.status_label = ttk.Label(stats_frame, text="狀態：尚未掃描", font=("Microsoft JhengHei UI", 10, "bold"))
+        self.status_label = ttk.Label(stats_frame, text="狀態：尚未掃描", style="Status.TLabel")
         self.status_label.pack(anchor=tk.W, pady=(0, 4))
+
+        self.progress_bar = ttk.Progressbar(
+            stats_frame, mode="indeterminate", style="Scan.Horizontal.TProgressbar"
+        )
 
         self.summary_label = ttk.Label(
             stats_frame,
@@ -126,7 +212,7 @@ class DiskManagerApp:
         self.selected_label = ttk.Label(
             stats_frame,
             text="目前已勾選：0 筆（預計釋放 0.0 B）",
-            foreground="#1565C0",
+            style="Selected.TLabel",
         )
         self.selected_label.pack(anchor=tk.W)
 
@@ -188,7 +274,9 @@ class DiskManagerApp:
         self.error_btn.pack(side=tk.LEFT)
 
         # 右側刪除控制與防呆選項
-        self.delete_btn = ttk.Button(action_frame, text="清理已勾選檔案", command=self._confirm_and_delete)
+        self.delete_btn = ttk.Button(
+            action_frame, text="清理已勾選檔案", command=self._confirm_and_delete, style="Danger.TButton"
+        )
         self.delete_btn.pack(side=tk.RIGHT)
 
         ttk.Checkbutton(
@@ -227,7 +315,15 @@ class DiskManagerApp:
         self.scan_common_btn.config(state=state)
         self.delete_btn.config(state=state)
         if is_scanning:
-            self.status_label.config(text="狀態：正在掃描與分析檔案，請稍候...")
+            self.status_label.config(text="狀態：正在掃描與分析檔案，請稍候...", style="Scanning.TLabel")
+            if not self.progress_bar.winfo_ismapped():
+                self.progress_bar.pack(fill=tk.X, pady=(2, 6), before=self.summary_label)
+            self.progress_bar.start(12)
+        else:
+            self.progress_bar.stop()
+            if self.progress_bar.winfo_ismapped():
+                self.progress_bar.pack_forget()
+            self.status_label.config(style="Status.TLabel")
 
     def _run_scan_async(self, folders: List[Path]) -> None:
         self._set_scanning_state(True)
@@ -509,6 +605,12 @@ class DiskManagerApp:
 
 def launch_gui() -> None:
     """啟動 Tkinter 圖形介面"""
+    try:
+        import ctypes
+
+        ctypes.windll.shcore.SetProcessDpiAwareness(1)
+    except Exception:
+        pass
     root = tk.Tk()
     DiskManagerApp(root)
     root.mainloop()
