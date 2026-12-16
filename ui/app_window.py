@@ -6,8 +6,13 @@ ui/app_window.py
 - 可勾選、可排序、顏色標示風險的檔案清單表格
 - 刪除前二次確認防呆 + 預設移至資源回收筒
 """
+import os
+import shutil
+import subprocess
+import sys
 import threading
 import tkinter as tk
+from collections import defaultdict
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 from typing import Dict, List, Optional
@@ -32,6 +37,8 @@ CATEGORY_COLORS = {
     "久未使用": "#F44336",
 }
 
+FILTER_CATEGORIES = ("全部", "重複檔案", "暫存檔", "下載舊檔", "久未使用")
+
 
 class DiskManagerApp:
     """硬碟整理管家主視窗"""
@@ -54,8 +61,101 @@ class DiskManagerApp:
         self.item_by_iid: Dict[str, FileItem] = {}
         self.checked_iids: set[str] = set()
         self.sort_reverse: Dict[str, bool] = {}
+        self.active_filter: str = "全部"
+        self.filter_buttons: Dict[str, ttk.Button] = {}
+        self._context_iid: Optional[str] = None
 
+        self._configure_styles()
         self._build_ui()
+
+    def _configure_styles(self) -> None:
+        bg_main = "#F5F7FA"
+        text_primary = "#1E293B"
+        accent_blue = "#1976D2"
+        danger_red = "#D32F2F"
+        border_color = "#CBD5E1"
+
+        self.root.configure(bg=bg_main)
+        style = ttk.Style(self.root)
+        if "clam" in style.theme_names():
+            style.theme_use("clam")
+
+        style.configure("TFrame", background=bg_main)
+        style.configure("TLabelframe", background=bg_main, bordercolor=border_color)
+        style.configure(
+            "TLabelframe.Label",
+            background=bg_main,
+            foreground="#0F172A",
+            font=("Microsoft JhengHei UI", 10, "bold"),
+        )
+        style.configure("TLabel", background=bg_main, foreground=text_primary, font=("Microsoft JhengHei UI", 9))
+        style.configure("Status.TLabel", background=bg_main, foreground="#0F172A", font=("Microsoft JhengHei UI", 10, "bold"))
+        style.configure("Scanning.TLabel", background=bg_main, foreground=accent_blue, font=("Microsoft JhengHei UI", 10, "bold"))
+        style.configure("Selected.TLabel", background=bg_main, foreground=accent_blue, font=("Microsoft JhengHei UI", 9, "bold"))
+        style.configure("TCheckbutton", background=bg_main, foreground=text_primary, font=("Microsoft JhengHei UI", 9))
+        style.configure("TEntry", padding=4)
+        style.configure("TSpinbox", padding=3)
+
+        style.configure("TButton", font=("Microsoft JhengHei UI", 9), padding=(10, 5))
+        style.configure(
+            "Primary.TButton",
+            background=accent_blue,
+            foreground="#FFFFFF",
+            font=("Microsoft JhengHei UI", 9, "bold"),
+            padding=(12, 5),
+        )
+        style.map(
+            "Primary.TButton",
+            background=[("active", "#1565C0"), ("disabled", "#94A3B8")],
+            foreground=[("disabled", "#F8FAFC")],
+        )
+
+        style.configure(
+            "Danger.TButton",
+            background=danger_red,
+            foreground="#FFFFFF",
+            font=("Microsoft JhengHei UI", 9, "bold"),
+            padding=(12, 5),
+        )
+        style.map(
+            "Danger.TButton",
+            background=[("active", "#B71C1C"), ("disabled", "#94A3B8")],
+            foreground=[("disabled", "#F8FAFC")],
+        )
+
+        style.configure(
+            "Treeview",
+            font=("Microsoft JhengHei UI", 9),
+            rowheight=26,
+            background="#FFFFFF",
+            fieldbackground="#FFFFFF",
+            foreground=text_primary,
+        )
+        style.configure(
+            "Treeview.Heading",
+            font=("Microsoft JhengHei UI", 9, "bold"),
+            background="#E2E8F0",
+            foreground="#0F172A",
+            padding=(6, 5),
+        )
+        style.map("Treeview.Heading", background=[("active", "#CBD5E1")])
+
+        style.configure(
+            "Scan.Horizontal.TProgressbar",
+            troughcolor="#E2E8F0",
+            background=accent_blue,
+            thickness=8,
+        )
+
+        style.configure("Filter.TButton", font=("Microsoft JhengHei UI", 9), padding=(8, 3))
+        style.configure(
+            "FilterActive.TButton",
+            background=accent_blue,
+            foreground="#FFFFFF",
+            font=("Microsoft JhengHei UI", 9, "bold"),
+            padding=(8, 3),
+        )
+        style.map("FilterActive.TButton", background=[("active", "#1565C0")])
 
     def _build_ui(self) -> None:
         main_frame = ttk.Frame(self.root, padding=12)
@@ -79,7 +179,9 @@ class DiskManagerApp:
         path_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(4, 6))
 
         ttk.Button(path_row, text="瀏覽...", command=self._browse_folder).pack(side=tk.LEFT, padx=(0, 6))
-        self.scan_btn = ttk.Button(path_row, text="開始掃描指定路徑", command=self._start_scan_custom)
+        self.scan_btn = ttk.Button(
+            path_row, text="開始掃描指定路徑", command=self._start_scan_custom, style="Primary.TButton"
+        )
         self.scan_btn.pack(side=tk.LEFT)
 
         # 常見位置 + 天數門檻
@@ -93,7 +195,7 @@ class DiskManagerApp:
             ttk.Checkbutton(common_row, text=label, variable=var).pack(side=tk.LEFT, padx=(4, 8))
 
         self.scan_common_btn = ttk.Button(
-            common_row, text="掃描勾選的常見位置", command=self._start_scan_common
+            common_row, text="掃描勾選的常見位置", command=self._start_scan_common, style="Primary.TButton"
         )
         self.scan_common_btn.pack(side=tk.LEFT, padx=(6, 14))
 
@@ -114,8 +216,12 @@ class DiskManagerApp:
         stats_frame = ttk.LabelFrame(mid_frame, text="2. 掃描統計摘要", padding=10)
         stats_frame.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(0, 8))
 
-        self.status_label = ttk.Label(stats_frame, text="狀態：尚未掃描", font=("Microsoft JhengHei UI", 10, "bold"))
+        self.status_label = ttk.Label(stats_frame, text="狀態：尚未掃描", style="Status.TLabel")
         self.status_label.pack(anchor=tk.W, pady=(0, 4))
+
+        self.progress_bar = ttk.Progressbar(
+            stats_frame, mode="indeterminate", style="Scan.Horizontal.TProgressbar"
+        )
 
         self.summary_label = ttk.Label(
             stats_frame,
@@ -126,21 +232,41 @@ class DiskManagerApp:
         self.selected_label = ttk.Label(
             stats_frame,
             text="目前已勾選：0 筆（預計釋放 0.0 B）",
-            foreground="#1565C0",
+            style="Selected.TLabel",
         )
         self.selected_label.pack(anchor=tk.W)
 
         # 右側：空間分布圖表
-        chart_frame = ttk.LabelFrame(mid_frame, text="空間分布圖表（依類別）", padding=8)
+        chart_frame = ttk.LabelFrame(mid_frame, text="空間分布圖表（點擊類別橫條可直接篩選）", padding=8)
         chart_frame.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
 
-        self.chart_canvas = tk.Canvas(chart_frame, height=110, bg="#FFFFFF", highlightthickness=1, highlightbackground="#CFD8DC")
+        self.chart_canvas = tk.Canvas(chart_frame, height=145, bg="#FFFFFF", highlightthickness=1, highlightbackground="#CFD8DC")
         self.chart_canvas.pack(fill=tk.BOTH, expand=True)
         self.chart_canvas.bind("<Configure>", lambda _e: self._draw_chart())
 
     def _build_table_panel(self, parent: ttk.Frame) -> None:
-        table_frame = ttk.LabelFrame(parent, text="3. 建議清理清單（點擊列可切換勾選，點擊表頭可排序）", padding=8)
+        table_frame = ttk.LabelFrame(
+            parent, text="3. 建議清理清單（左鍵切換勾選，右鍵開啟資料夾，點擊表頭可排序）", padding=8
+        )
         table_frame.pack(fill=tk.BOTH, expand=True, pady=(0, 8))
+
+        filter_bar = ttk.Frame(table_frame)
+        filter_bar.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 6))
+
+        ttk.Label(filter_bar, text="類別篩選：").pack(side=tk.LEFT, padx=(0, 6))
+        for cat in FILTER_CATEGORIES:
+            btn_style = "FilterActive.TButton" if cat == "全部" else "Filter.TButton"
+            btn = ttk.Button(
+                filter_bar,
+                text=f"{cat} (0)",
+                command=lambda c=cat: self._apply_category_filter(c),
+                style=btn_style,
+            )
+            btn.pack(side=tk.LEFT, padx=(0, 4))
+            self.filter_buttons[cat] = btn
+
+        self.filter_info_label = ttk.Label(filter_bar, text="顯示 0 / 0 筆")
+        self.filter_info_label.pack(side=tk.RIGHT)
 
         columns = ("checked", "name", "path", "size", "accessed", "category", "risk")
         self.tree = ttk.Treeview(table_frame, columns=columns, show="headings", selectmode="browse")
@@ -168,13 +294,18 @@ class DiskManagerApp:
         x_scroll = ttk.Scrollbar(table_frame, orient=tk.HORIZONTAL, command=self.tree.xview)
         self.tree.configure(yscrollcommand=y_scroll.set, xscrollcommand=x_scroll.set)
 
-        self.tree.grid(row=0, column=0, sticky="nsew")
-        y_scroll.grid(row=0, column=1, sticky="ns")
-        x_scroll.grid(row=1, column=0, sticky="ew")
-        table_frame.rowconfigure(0, weight=1)
+        self.tree.grid(row=1, column=0, sticky="nsew")
+        y_scroll.grid(row=1, column=1, sticky="ns")
+        x_scroll.grid(row=2, column=0, sticky="ew")
+        table_frame.rowconfigure(1, weight=1)
         table_frame.columnconfigure(0, weight=1)
 
+        self.tree_menu = tk.Menu(self.root, tearoff=0)
+        self.tree_menu.add_command(label="開啟檔案所在資料夾", command=self._open_selected_folder)
+        self.tree_menu.add_command(label="切換勾選狀態", command=self._toggle_context_row_check)
+
         self.tree.bind("<Button-1>", self._on_tree_click)
+        self.tree.bind("<Button-3>", self._on_tree_right_click)
 
     def _build_action_bar(self, parent: ttk.Frame) -> None:
         action_frame = ttk.Frame(parent)
@@ -182,13 +313,18 @@ class DiskManagerApp:
 
         ttk.Button(action_frame, text="全選可清理項目", command=self._select_all_cleanable).pack(side=tk.LEFT, padx=(0, 6))
         ttk.Button(action_frame, text="僅選低風險(暫存)", command=self._select_low_risk).pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Button(
+            action_frame, text="重複檔保留一份並勾選其餘", command=self._select_duplicate_extras
+        ).pack(side=tk.LEFT, padx=(0, 6))
         ttk.Button(action_frame, text="取消全選", command=self._deselect_all).pack(side=tk.LEFT, padx=(0, 12))
 
         self.error_btn = ttk.Button(action_frame, text="掃描錯誤報告 (0)", command=self._show_errors, state=tk.DISABLED)
         self.error_btn.pack(side=tk.LEFT)
 
         # 右側刪除控制與防呆選項
-        self.delete_btn = ttk.Button(action_frame, text="清理已勾選檔案", command=self._confirm_and_delete)
+        self.delete_btn = ttk.Button(
+            action_frame, text="清理已勾選檔案", command=self._confirm_and_delete, style="Danger.TButton"
+        )
         self.delete_btn.pack(side=tk.RIGHT)
 
         ttk.Checkbutton(
@@ -227,7 +363,15 @@ class DiskManagerApp:
         self.scan_common_btn.config(state=state)
         self.delete_btn.config(state=state)
         if is_scanning:
-            self.status_label.config(text="狀態：正在掃描與分析檔案，請稍候...")
+            self.status_label.config(text="狀態：正在掃描與分析檔案，請稍候...", style="Scanning.TLabel")
+            if not self.progress_bar.winfo_ismapped():
+                self.progress_bar.pack(fill=tk.X, pady=(2, 6), before=self.summary_label)
+            self.progress_bar.start(12)
+        else:
+            self.progress_bar.stop()
+            if self.progress_bar.winfo_ismapped():
+                self.progress_bar.pack_forget()
+            self.status_label.config(style="Status.TLabel")
 
     def _run_scan_async(self, folders: List[Path]) -> None:
         self._set_scanning_state(True)
@@ -271,7 +415,6 @@ class DiskManagerApp:
     # --- 表格與圖表更新 ---
 
     def _populate_table(self, candidates: List[FileItem]) -> None:
-        self.tree.delete(*self.tree.get_children())
         self.item_by_iid.clear()
         self.checked_iids.clear()
 
@@ -281,6 +424,21 @@ class DiskManagerApp:
             # 預設僅自動勾選低風險的暫存檔，其餘由使用者自行勾選防呆
             if item.risk_level == "low":
                 self.checked_iids.add(iid)
+
+        self.active_filter = "全部"
+        for cat, btn in self.filter_buttons.items():
+            btn.config(style="FilterActive.TButton" if cat == "全部" else "Filter.TButton")
+
+        self._update_filter_counts()
+        self._render_table()
+
+    def _render_table(self) -> None:
+        self.tree.delete(*self.tree.get_children())
+        visible_count = 0
+
+        for iid, item in self.item_by_iid.items():
+            if self.active_filter != "全部" and item.category != self.active_filter:
+                continue
 
             mark = "[✓]" if iid in self.checked_iids else "[ ]"
             risk_text = RISK_LABELS.get(item.risk_level, item.risk_level)
@@ -299,15 +457,30 @@ class DiskManagerApp:
                 ),
                 tags=(item.risk_level,),
             )
+            visible_count += 1
 
-    def _on_tree_click(self, event: tk.Event) -> None:
-        region = self.tree.identify("region", event.x, event.y)
-        if region != "cell":
-            return
-        iid = self.tree.identify_row(event.y)
-        if not iid or iid not in self.item_by_iid:
-            return
+        self.filter_info_label.config(text=f"顯示 {visible_count} / {len(self.item_by_iid)} 筆")
 
+    def _apply_category_filter(self, category: str) -> None:
+        self.active_filter = category
+        for cat, btn in self.filter_buttons.items():
+            btn.config(style="FilterActive.TButton" if cat == category else "Filter.TButton")
+        self._render_table()
+        self._draw_chart()
+
+    def _update_filter_counts(self) -> None:
+        counts: Dict[str, int] = defaultdict(int)
+        for item in self.item_by_iid.values():
+            counts[item.category] += 1
+
+        total = len(self.item_by_iid)
+        for cat, btn in self.filter_buttons.items():
+            count = total if cat == "全部" else counts.get(cat, 0)
+            btn.config(text=f"{cat} ({count})")
+
+    def _toggle_row_check(self, iid: str) -> None:
+        if iid not in self.item_by_iid:
+            return
         item = self.item_by_iid[iid]
         if item.risk_level == "protected":
             messagebox.showinfo("白名單保護", f"此檔案受系統白名單保護，無法勾選刪除：\n{item.path}")
@@ -320,10 +493,62 @@ class DiskManagerApp:
             self.checked_iids.add(iid)
             mark = "[✓]"
 
-        values = list(self.tree.item(iid, "values"))
-        values[0] = mark
-        self.tree.item(iid, values=values)
+        if self.tree.exists(iid):
+            values = list(self.tree.item(iid, "values"))
+            values[0] = mark
+            self.tree.item(iid, values=values)
         self._refresh_summary_labels()
+
+    def _on_tree_click(self, event: tk.Event) -> None:
+        region = self.tree.identify("region", event.x, event.y)
+        if region != "cell":
+            return
+        iid = self.tree.identify_row(event.y)
+        if iid:
+            self._toggle_row_check(iid)
+
+    def _on_tree_right_click(self, event: tk.Event) -> None:
+        iid = self.tree.identify_row(event.y)
+        if not iid or iid not in self.item_by_iid:
+            return
+        self.tree.selection_set(iid)
+        self._context_iid = iid
+        item = self.item_by_iid[iid]
+        self.tree_menu.entryconfig(
+            1, state=tk.DISABLED if item.risk_level == "protected" else tk.NORMAL
+        )
+        try:
+            self.tree_menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            self.tree_menu.grab_release()
+
+    def _toggle_context_row_check(self) -> None:
+        if self._context_iid and self._context_iid in self.item_by_iid:
+            self._toggle_row_check(self._context_iid)
+
+    def _open_selected_folder(self) -> None:
+        if not self._context_iid or self._context_iid not in self.item_by_iid:
+            return
+        item = self.item_by_iid[self._context_iid]
+        target = item.path
+        parent = target.parent
+
+        if target.exists():
+            if sys.platform == "win32":
+                subprocess.Popen(["explorer", "/select,", str(target)])
+            elif sys.platform == "darwin":
+                subprocess.Popen(["open", "-R", str(target)])
+            else:
+                subprocess.Popen(["xdg-open", str(parent)])
+        elif parent.exists():
+            if sys.platform == "win32":
+                os.startfile(str(parent))
+            elif sys.platform == "darwin":
+                subprocess.Popen(["open", str(parent)])
+            else:
+                subprocess.Popen(["xdg-open", str(parent)])
+        else:
+            messagebox.showwarning("找不到路徑", f"檔案與其所在資料夾已不存在：\n{target}")
 
     def _sort_by_column(self, col: str) -> None:
         reverse = not self.sort_reverse.get(col, False)
@@ -369,15 +594,44 @@ class DiskManagerApp:
             text=f"目前已勾選：{len(self.checked_iids)} 筆（預計釋放 {format_size(selected_bytes)}）"
         )
 
+    def _get_disk_usage_for_summary(self) -> Optional[tuple[str, int, int, int]]:
+        probe: Optional[Path] = None
+        if self.current_summary and self.current_summary.target_dirs:
+            for folder in self.current_summary.target_dirs:
+                if folder.exists():
+                    probe = folder
+                    break
+                if folder.parent.exists():
+                    probe = folder.parent
+                    break
+        if probe is None:
+            probe = Path.cwd()
+        try:
+            usage = shutil.disk_usage(probe)
+        except OSError:
+            return None
+        resolved = probe.resolve()
+        drive_label = resolved.drive or resolved.anchor
+        return drive_label, usage.total, usage.used, usage.free
+
+    def _on_chart_category_click(self, category: str) -> None:
+        if category not in self.filter_buttons:
+            return
+        if self.active_filter == category:
+            self._apply_category_filter("全部")
+        else:
+            self._apply_category_filter(category)
+
     def _draw_chart(self) -> None:
         canvas = self.chart_canvas
         canvas.delete("all")
+        canvas.config(cursor="")
         width = canvas.winfo_width()
         height = canvas.winfo_height()
         if width < 50 or height < 40:
             return
 
-        if not self.current_summary or not self.current_summary.category_bytes:
+        if not self.current_summary:
             canvas.create_text(
                 width // 2,
                 height // 2,
@@ -386,30 +640,110 @@ class DiskManagerApp:
             )
             return
 
-        items = sorted(self.current_summary.category_bytes.items(), key=lambda kv: kv[1], reverse=True)
+        disk_info = self._get_disk_usage_for_summary()
+        if disk_info is not None and disk_info[1] > 0:
+            drive_label, total, used, _free = disk_info
+            reclaimable = max(0, self.current_summary.reclaimable_bytes)
+            reclaim_pct = (reclaimable / used * 100) if used > 0 else 0.0
+            canvas.create_text(
+                12,
+                12,
+                text=(
+                    f"磁碟 {drive_label} 已用 {format_size(used)} / {format_size(total)} ｜ "
+                    f"可釋放 {format_size(reclaimable)}（佔已用 {reclaim_pct:.2f}%）"
+                ),
+                anchor=tk.W,
+                font=("Microsoft JhengHei UI", 8, "bold"),
+                fill="#334155",
+            )
+            x0, x1 = 12, width - 12
+            full_w = max(40, x1 - x0)
+            canvas.create_rectangle(x0, 24, x1, 35, fill="#E2E8F0", outline="")
+            used_w = int((used / total) * full_w)
+            if used_w > 0:
+                canvas.create_rectangle(x0, 24, x0 + used_w, 35, fill="#90A4AE", outline="")
+            if reclaimable > 0 and used_w > 0:
+                reclaim_w = min(used_w, max(4, int((reclaimable / total) * full_w)))
+                canvas.create_rectangle(
+                    x0 + used_w - reclaim_w, 24, x0 + used_w, 35, fill="#FF7043", outline=""
+                )
+            canvas.create_line(12, 43, width - 12, 43, fill="#E2E8F0")
+            cat_start_y = 50
+        else:
+            cat_start_y = 10
+
+        items = [
+            (cat, val)
+            for cat, val in sorted(self.current_summary.category_bytes.items(), key=lambda kv: kv[1], reverse=True)
+            if val > 0
+        ]
+        if not items:
+            canvas.create_text(
+                width // 2,
+                (cat_start_y + height) // 2,
+                text="目前無可清理項目",
+                fill="#78909C",
+            )
+            return
+
+        total_cat_bytes = sum(val for _, val in items) or 1
         max_bytes = max(val for _, val in items) or 1
 
-        pad_left = 85
-        pad_right = 85
+        pad_left = 76
+        pad_right = 132
         bar_area = max(40, width - pad_left - pad_right)
-        row_h = min(24, max(16, (height - 14) // max(1, len(items))))
+        avail_h = max(40, height - cat_start_y - 6)
+        row_h = min(24, max(16, avail_h // max(1, len(items))))
 
         for idx, (cat, size_val) in enumerate(items):
-            y0 = 8 + idx * row_h
+            y0 = cat_start_y + idx * row_h
             y1 = y0 + row_h - 6
-            bar_w = int((size_val / max_bytes) * bar_area)
+            mid_y = (y0 + y1) // 2
+            bar_w = max(4, int((size_val / max_bytes) * bar_area))
+            pct = (size_val / total_cat_bytes) * 100
             color = CATEGORY_COLORS.get(cat, "#607D8B")
+            row_tag = f"cat_row_{idx}"
+            is_active = self.active_filter == cat
 
-            canvas.create_text(pad_left - 8, (y0 + y1) // 2, text=cat, anchor=tk.E, font=("Microsoft JhengHei UI", 9))
-            canvas.create_rectangle(pad_left, y0, pad_left + max(4, bar_w), y1, fill=color, outline="")
+            canvas.create_rectangle(
+                6,
+                y0 - 2,
+                width - 6,
+                y1 + 2,
+                fill="#E3F2FD" if is_active else "#FFFFFF",
+                outline="#90CAF9" if is_active else "",
+                tags=(row_tag,),
+            )
             canvas.create_text(
-                pad_left + max(4, bar_w) + 6,
-                (y0 + y1) // 2,
-                text=format_size(size_val),
+                pad_left - 8,
+                mid_y,
+                text=cat,
+                anchor=tk.E,
+                font=("Microsoft JhengHei UI", 9, "bold" if is_active else "normal"),
+                fill="#0F172A",
+                tags=(row_tag,),
+            )
+            canvas.create_rectangle(
+                pad_left,
+                y0,
+                pad_left + bar_w,
+                y1,
+                fill=color,
+                outline="",
+                tags=(row_tag,),
+            )
+            canvas.create_text(
+                pad_left + bar_w + 6,
+                mid_y,
+                text=f"{format_size(size_val)} ({pct:.1f}%)",
                 anchor=tk.W,
                 font=("Microsoft JhengHei UI", 8),
                 fill="#37474F",
+                tags=(row_tag,),
             )
+            canvas.tag_bind(row_tag, "<Button-1>", lambda _e, c=cat: self._on_chart_category_click(c))
+            canvas.tag_bind(row_tag, "<Enter>", lambda _e: canvas.config(cursor="hand2"))
+            canvas.tag_bind(row_tag, "<Leave>", lambda _e: canvas.config(cursor=""))
 
     # --- 勾選與刪除防呆 ---
 
@@ -422,9 +756,10 @@ class DiskManagerApp:
                 self.checked_iids.add(iid)
             else:
                 self.checked_iids.discard(iid)
-            values = list(self.tree.item(iid, "values"))
-            values[0] = "[✓]" if should_check else "[ ]"
-            self.tree.item(iid, values=values)
+            if self.tree.exists(iid):
+                values = list(self.tree.item(iid, "values"))
+                values[0] = "[✓]" if should_check else "[ ]"
+                self.tree.item(iid, values=values)
         self._refresh_summary_labels()
 
     def _select_all_cleanable(self) -> None:
@@ -432,6 +767,51 @@ class DiskManagerApp:
 
     def _select_low_risk(self) -> None:
         self._set_check_for_filter(lambda item: item.risk_level == "low")
+
+    def _select_duplicate_extras(self) -> None:
+        groups: Dict[str, List[tuple[str, FileItem]]] = defaultdict(list)
+        for iid, item in self.item_by_iid.items():
+            if item.duplicate_group:
+                groups[item.duplicate_group].append((iid, item))
+
+        dup_groups = [pairs for pairs in groups.values() if len(pairs) >= 2]
+        if not dup_groups:
+            messagebox.showinfo("提示", "目前清單中沒有重複檔案。")
+            return
+
+        kept_count = 0
+        checked_count = 0
+        for pairs in dup_groups:
+            # 優先保留受保護檔案；否則保留修改時間最早的一份
+            pairs.sort(
+                key=lambda pair: (
+                    0 if pair[1].risk_level == "protected" else 1,
+                    pair[1].modified_time,
+                    str(pair[1].path),
+                )
+            )
+            keep_iid, _ = pairs[0]
+            self.checked_iids.discard(keep_iid)
+            if self.tree.exists(keep_iid):
+                values = list(self.tree.item(keep_iid, "values"))
+                values[0] = "[ ]"
+                self.tree.item(keep_iid, values=values)
+            kept_count += 1
+
+            for iid, item in pairs[1:]:
+                if item.risk_level == "protected":
+                    continue
+                self.checked_iids.add(iid)
+                checked_count += 1
+                if self.tree.exists(iid):
+                    values = list(self.tree.item(iid, "values"))
+                    values[0] = "[✓]"
+                    self.tree.item(iid, values=values)
+
+        self._refresh_summary_labels()
+        self.status_label.config(
+            text=f"狀態：已針對 {kept_count} 組重複檔案保留 1 份，並勾選其餘 {checked_count} 個複本"
+        )
 
     def _deselect_all(self) -> None:
         self._set_check_for_filter(lambda _item: False)
@@ -485,7 +865,8 @@ class DiskManagerApp:
             for iid in list(self.checked_iids):
                 item = self.item_by_iid[iid]
                 if item.path in succeeded_paths:
-                    self.tree.delete(iid)
+                    if self.tree.exists(iid):
+                        self.tree.delete(iid)
                     del self.item_by_iid[iid]
                     self.checked_iids.discard(iid)
                     if self.current_summary:
@@ -495,6 +876,10 @@ class DiskManagerApp:
                         self.current_summary.reclaimable_bytes = max(
                             0, self.current_summary.reclaimable_bytes - item.size_bytes
                         )
+            self._update_filter_counts()
+            self.filter_info_label.config(
+                text=f"顯示 {len(self.tree.get_children())} / {len(self.item_by_iid)} 筆"
+            )
             self._refresh_summary_labels()
             self._draw_chart()
 
@@ -509,6 +894,12 @@ class DiskManagerApp:
 
 def launch_gui() -> None:
     """啟動 Tkinter 圖形介面"""
+    try:
+        import ctypes
+
+        ctypes.windll.shcore.SetProcessDpiAwareness(1)
+    except Exception:
+        pass
     root = tk.Tk()
     DiskManagerApp(root)
     root.mainloop()
